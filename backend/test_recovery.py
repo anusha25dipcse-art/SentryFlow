@@ -3,53 +3,77 @@ from containment import contain_failure
 from recovery import recover_system
 
 
-services = {
-    "login": {
-        "status": "healthy"
-    },
+def create_services():
 
-    "attendance": {
-        "status": "failed",
-        "sync_running": False,
-        "last_updated": None,
-      "data_valid": False
-    },
+    return {
+        "login": {
+            "status": "healthy"
+        },
 
-    "eligibility": {
-        "status": "healthy"
-    },
+        "attendance": {
+            "status": "failed",
+            "sync_running": False,
+            "last_updated": None,
+            "data_valid": False
+        },
 
-    "hall_ticket": {
-        "status": "healthy"
+        "eligibility": {
+            "status": "healthy"
+        },
+
+        "hall_ticket": {
+            "status": "healthy"
+        }
     }
-}
 
 
-# Test 1: Intelligent Containment
-print("\n--- CONTAINMENT TEST ---")
+# TEST 1: Successful Recovery
+print("\n--- SUCCESSFUL RECOVERY TEST ---")
 
-result = contain_failure(
+services = create_services()
+
+contain_failure(
     services,
     ["eligibility", "hall_ticket"]
+)
+
+result = recover_system(
+    services,
+    fresh_data_valid=True
 )
 
 for log in result["logs"]:
     print(log)
 
-
-# Test 2: Automated Recovery
-print("\n--- RECOVERY TEST ---")
-
-result = recover_system(services)
-
-for log in result["logs"]:
-    print(log)
-
-
-# Display final status
-print("\n--- FINAL SERVICE STATUS ---")
+print("\nFinal status:")
 
 for name, details in services.items():
     print(name, ":", details["status"])
 
-print("\nRecovery successful:", result["success"])
+print("Recovery successful:", result["success"])
+
+
+# TEST 2: Failed Recovery
+print("\n--- FAILED RECOVERY TEST ---")
+
+services = create_services()
+
+contain_failure(
+    services,
+    ["eligibility", "hall_ticket"]
+)
+
+result = recover_system(
+    services,
+    fresh_data_valid=False
+)
+
+for log in result["logs"]:
+    print(log)
+
+print("\nFinal status:")
+
+for name, details in services.items():
+    print(name, ":", details["status"])
+
+print("Recovery successful:", result["success"])
