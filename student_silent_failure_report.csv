@@ -1,0 +1,19 @@
+Excel Row,Column,Problem,Observed Value,Severity
+498,What are the skills do you have ?,Missing skill information,Missing,Medium
+459,Average attendance on class,Missing or invalid attendance format,94-98,High
+705,Average attendance on class,Zero attendance requires investigation,0,Review
+497,Attendance and CGPA,Low attendance with high CGPA - academic review,"10.0% attendance, CGPA 3.68",Review
+528,Attendance and CGPA,Low attendance with high CGPA - academic review,"37.0% attendance, CGPA 3.5",Review
+789,Attendance and CGPA,Low attendance with high CGPA - academic review,"46.0% attendance, CGPA 3.51",Review
+862,Attendance and CGPA,Low attendance with high CGPA - academic review,"45.0% attendance, CGPA 3.52",Review
+872,Attendance and CGPA,Low attendance with high CGPA - academic review,"41.0% attendance, CGPA 3.61",Review
+914,Attendance and CGPA,Low attendance with high CGPA - academic review,"47.0% attendance, CGPA 3.8",Review
+1074,Attendance and CGPA,Low attendance with high CGPA - academic review,"43.0% attendance, CGPA 3.9",Review
+1110,Attendance and CGPA,Low attendance with high CGPA - academic review,"43.0% attendance, CGPA 3.6",Review
+1188,Attendance and CGPA,Low attendance with high CGPA - academic review,"35.0% attendance, CGPA 3.9",Review
+1191,Attendance and CGPA,Low attendance with high CGPA - academic review,"46.0% attendance, CGPA 3.77",Review
+323,Semester and completed credits,More than 60 credits in semesters 1-4 - academic review,90 credits in semester 2,Review
+840,Semester and completed credits,More than 60 credits in semesters 1-4 - academic review,77 credits in semester 3,Review
+1047,Semester and completed credits,More than 60 credits in semesters 1-4 - academic review,68 credits in semester 4,Review
+1094,Semester and completed credits,More than 60 credits in semesters 1-4 - academic review,67 credits in semester 4,Review
+1121,Semester and completed credits,More than 60 credits in semesters 1-4 - academic review,89 credits in semester 4,Review
