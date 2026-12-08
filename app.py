@@ -1,400 +1,1108 @@
+import { useState, useEffect } from "react";
+import {
+  ShieldCheck, Activity, Server, AlertTriangle,
+  CheckCircle, RefreshCw, ShieldAlert, Clock,
+  Network, RotateCcw, LogOut, User
+} from "lucide-react";
+import "./App.css";
 
-from flask import Flask, jsonify, request
-from flask_cors import CORS
-from apscheduler.schedulers.background import BackgroundScheduler
+const API = "http://127.0.0.1:5000";
 
-from services import get_all_services, update_service
-from detector import detect_failures
+const initialServices = [
+  { id: "login", name: "Student Login", backendName: "Login Service", status: "HEALTHY", detail: "Authentication service" },
+  { id: "attendance", name: "Attendance Database", backendName: "Attendance Service", status: "HEALTHY", detail: "Attendance synchronization" },
+  { id: "eligibility", name: "Eligibility Service", backendName: "Eligibility Service", status: "HEALTHY", detail: "Exam eligibility checking" },
+  { id: "hall_ticket", name: "Hall Ticket Service", backendName: "Hall Ticket Service", status: "HEALTHY", detail: "Hall ticket generation" }
+];
 
-from database import (
-    init_db,
-    save_incidents,
-    get_all_incidents,
-    resolve_incidents
-)
+async function apiRequest(endpoint, options = {}) {
+  const response = await fetch(`${API}${endpoint}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    }
+  });
 
-from integration import (
-    run_attendance_validation,
-    run_attendance_integrity,
-    run_containment,
-    run_recovery
-)
+  const data = await response.json();
 
-# Member 2: ML Eligibility Prediction
-from eligibility_predictor import predict_eligibility
+  if (!response.ok) {
+    throw new Error(data.error || data.message || "Backend request failed");
+  }
 
-app = Flask(__name__)
-CORS(app)
+  return data;
+}
 
-# Initialize database
-init_db()
+function mapBackendServices(data) {
+  return initialServices.map(original => {
+    const found = data.find(
+      item => item.service_name === original.backendName
+    );
 
+    return {
+      ...original,
+      status: found?.status || "UNKNOWN",
+      responseTime: found?.response_time_ms ?? null
+    };
+  });
+}
 
-# ==========================================
-# AUTOMATIC MONITORING
-# ==========================================
+function displayStatus(status) {
+  const labels = {
+    HEALTHY: "Healthy",
+    FAILED: "Failed",
+    BLOCKED: "Blocked",
+    UNTRUSTED: "Untrusted",
+    UNKNOWN: "Unknown"
+  };
 
-def automatic_monitoring():
+  return labels[status] || status;
+}
 
-    service_list = get_all_services()
+function App() {
+  // Student login
+  const [studentIdInput, setStudentIdInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [currentStudent, setCurrentStudent] = useState(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
 
-    for service in service_list:
+  // Backend and services
+  const [services, setServices] = useState(initialServices);
+  const [incident, setIncident] = useState(false);
+  const [detected, setDetected] = useState(false);
+  const [contained, setContained] = useState(false);
+  const [recovered, setRecovered] = useState(false);
+  const [backendConnected, setBackendConnected] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-        service_name = service["service_name"]
+  // Eligibility
+  const [eligibilityResult, setEligibilityResult] = useState(null);
+  const [eligibilityError, setEligibilityError] = useState("");
+  const [eligibilityLoading, setEligibilityLoading] = useState(false);
 
-        incidents = detect_failures([service])
+  const [activePage, setActivePage] = useState("dashboard");
+  const [validationReport, setValidationReport] = useState(null);
 
-        active_issues = [
-            incident["issue"] for incident in incidents
-        ]
+  const [logs, setLogs] = useState([
+    "System started successfully.",
+    "Connecting to SentryFlow backend..."
+  ]);
 
-        if incidents:
-            save_incidents(incidents)
+  const addLog = (message) => {
+    setLogs(prev => [
+      `${new Date().toLocaleTimeString()} — ${message}`,
+      ...prev
+    ]);
+  };
 
-        resolve_incidents(service_name, active_issues)
+  const refreshServices = async () => {
+    const data = await apiRequest("/api/services");
+    setServices(mapBackendServices(data));
+    setBackendConnected(true);
+    return data;
+  };
 
-    print("SentryFlow: Monitoring and recovery check completed")
+  const refreshIncidents = async () => {
+    const data = await apiRequest("/api/incidents");
+    setIncident(data.some(item => item.status === "OPEN"));
+    return data;
+  };
 
+  // Connect to backend
+  useEffect(() => {
+    const connectBackend = async () => {
+      try {
+        await apiRequest("/api/health");
+        await refreshServices();
+        await refreshIncidents();
+        addLog("Connected to Flask backend successfully.");
+      } catch (error) {
+        setBackendConnected(false);
+        addLog(`Backend connection failed: ${error.message}`);
+      }
+    };
 
-# ==========================================
-# BASIC API ROUTES
-# ==========================================
+    connectBackend();
+  }, []);
 
-@app.route("/")
-def home():
+  // Student login
+  const handleLogin = async (event) => {
+    event.preventDefault();
 
-    return jsonify({
-        "message": "Welcome to SentryFlow Backend",
-        "status": "Running"
-    })
+    setLoginLoading(true);
+    setLoginError("");
 
-
-@app.route("/api/health")
-def health():
-
-    return jsonify({
-        "status": "healthy",
-        "project": "SentryFlow"
-    })
-
-
-@app.route("/api/services")
-def services():
-
-    return jsonify(get_all_services())
-
-
-# ==========================================
-# FAILURE DETECTION
-# ==========================================
-
-@app.route("/api/monitor", methods=["GET"])
-def monitor():
-
-    service_list = get_all_services()
-    total_incidents = []
-
-    for service in service_list:
-
-        service_name = service["service_name"]
-
-        incidents = detect_failures([service])
-
-        active_issues = [
-            incident["issue"] for incident in incidents
-        ]
-
-        if incidents:
-            save_incidents(incidents)
-
-        resolve_incidents(service_name, active_issues)
-
-        total_incidents.extend(incidents)
-
-    return jsonify({
-        "message": "Monitoring completed",
-        "services_checked": len(service_list),
-        "incidents_detected": len(total_incidents),
-        "incidents": total_incidents
-    })
-
-
-# ==========================================
-# INCIDENT MANAGEMENT
-# ==========================================
-
-@app.route("/api/incidents")
-def incidents():
-
-    records = get_all_incidents()
-    result = []
-
-    for record in records:
-
-        result.append({
-            "id": record[0],
-            "service_name": record[1],
-            "issue": record[2],
-            "message": record[3],
-            "severity": record[4],
-            "timestamp": record[5],
-            "status": record[6]
+    try {
+      const loginData = await apiRequest("/api/student/login", {
+        method: "POST",
+        body: JSON.stringify({
+          student_id: studentIdInput.trim(),
+          password: passwordInput
         })
+      });
 
-    return jsonify(result)
+      if (!loginData.success) {
+        throw new Error(loginData.message || "Login failed");
+      }
 
+      const loginStudent =
+        loginData.student ||
+        loginData.data?.student ||
+        loginData.data ||
+        {};
 
-# ==========================================
-# SERVICE SIMULATION
-# ==========================================
+      const loggedInId =
+        loginStudent.student_id ||
+        studentIdInput.trim();
 
-@app.route(
-    "/api/services/<path:service_name>/simulate",
-    methods=["POST"]
-)
-def simulate_service(service_name):
+      // Fetch this student's own attendance details
+      const detailData = await apiRequest(
+        `/api/students/${encodeURIComponent(loggedInId)}`
+      );
 
-    data = request.get_json(silent=True) or {}
+      const detailedStudent =
+        detailData.student ||
+        detailData.data?.student ||
+        detailData.data ||
+        detailData;
 
-    status = data.get("status")
-    response_time = data.get("response_time_ms")
+      const combinedStudent = {
+        ...loginStudent,
+        ...detailedStudent,
+        student_id: loggedInId
+      };
 
-    if status not in ["HEALTHY", "FAILED"]:
+      setCurrentStudent(combinedStudent);
+      setEligibilityResult(null);
+      setEligibilityError("");
+      setPasswordInput("");
 
-        return jsonify({
-            "error": "Invalid service status"
-        }), 400
+      addLog(`Student ${combinedStudent.full_name || loggedInId} logged in successfully.`);
+    } catch (error) {
+      setLoginError(error.message);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
 
-    if (
-        not isinstance(response_time, int)
-        or isinstance(response_time, bool)
-        or response_time < 0
-    ):
+  const handleLogout = () => {
+    addLog(`Student ${currentStudent?.student_id || ""} logged out.`);
+    setCurrentStudent(null);
+    setStudentIdInput("");
+    setPasswordInput("");
+    setEligibilityResult(null);
+    setEligibilityError("");
+    setActivePage("dashboard");
+  };
 
-        return jsonify({
-            "error": "Invalid response time"
-        }), 400
+  // Simulate Attendance Service failure
+  const simulateFailure = async () => {
+    setLoading(true);
 
-    updated = update_service(
-        service_name,
-        status,
-        response_time
-    )
+    try {
+      await apiRequest(
+        `/api/services/${encodeURIComponent("Attendance Service")}/simulate`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            status: "FAILED",
+            response_time_ms: 150
+          })
+        }
+      );
 
-    if not updated:
+      await refreshServices();
 
-        return jsonify({
-            "error": "Service not found"
-        }), 404
+      setIncident(true);
+      setDetected(false);
+      setContained(false);
+      setRecovered(false);
+      setValidationReport(null);
 
-    return jsonify({
-        "message": "Service updated successfully",
-        "service": service_name,
-        "status": status,
-        "response_time_ms": response_time
-    })
+      addLog("Attendance Service failure simulated through Flask backend.");
+    } catch (error) {
+      addLog(`Simulation failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
+  // Detect failure
+  const detectFailure = async () => {
+    setLoading(true);
 
-# ==========================================
-# ATTENDANCE VALIDATION
-# ==========================================
+    try {
+      const result = await apiRequest("/api/monitor");
 
-@app.route("/api/attendance/validate", methods=["POST"])
-def attendance_validation():
+      await refreshServices();
+      await refreshIncidents();
 
-    data = request.get_json(silent=True) or {}
-    records = data.get("records")
+      if (result.incidents_detected > 0) {
+        setIncident(true);
+        setDetected(true);
 
-    if not isinstance(records, list):
+        addLog(`${result.incidents_detected} incident(s) detected by backend.`);
+        addLog("Impact identified: Attendance-dependent workflows need protection.");
+      } else {
+        setDetected(false);
+        addLog("No active failures detected by backend monitoring.");
+      }
+    } catch (error) {
+      addLog(`Detection failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-        return jsonify({
-            "success": False,
-            "error": "records must be a list"
-        }), 400
+  // Containment
+  const containFailure = async () => {
+    if (!detected) return;
 
-    result = run_attendance_validation(records)
+    setLoading(true);
 
-    return jsonify({
-        "success": True,
-        "validation": result
-    })
-
-
-# ==========================================
-# ATTENDANCE INTEGRITY
-# ==========================================
-
-@app.route("/api/attendance/integrity", methods=["POST"])
-def attendance_integrity():
-
-    data = request.get_json(silent=True) or {}
-
-    current_records = data.get("current_records")
-    previous_records = data.get("previous_records")
-
-    if not isinstance(current_records, list):
-
-        return jsonify({
-            "success": False,
-            "error": "current_records must be a list"
-        }), 400
-
-    if not isinstance(previous_records, list):
-
-        return jsonify({
-            "success": False,
-            "error": "previous_records must be a list"
-        }), 400
-
-    result = run_attendance_integrity(
-        current_records,
-        previous_records
-    )
-
-    return jsonify({
-        "success": True,
-        "integrity": result
-    })
-
-
-# ==========================================
-# MEMBER 2: ML ELIGIBILITY PREDICTION
-# ==========================================
-
-@app.route("/api/eligibility/predict", methods=["POST"])
-def eligibility_prediction():
-
-    data = request.get_json(silent=True) or {}
-
-    if "attendance" not in data:
-
-        return jsonify({
-            "success": False,
-            "error": "attendance is required"
-        }), 400
-
-    attendance = data["attendance"]
-
-    if isinstance(attendance, bool):
-
-        return jsonify({
-            "success": False,
-            "error": "Attendance must be a number"
-        }), 400
-
-    try:
-
-        result = predict_eligibility(attendance)
-
-        return jsonify({
-            "success": True,
-            "message": "Eligibility prediction completed",
-            "result": result
+    try {
+      await apiRequest("/api/containment", {
+        method: "POST",
+        body: JSON.stringify({
+          affected_services: ["eligibility", "hall_ticket"]
         })
+      });
 
-    except ValueError as error:
+      await refreshServices();
 
-        return jsonify({
-            "success": False,
-            "error": str(error)
-        }), 400
+      setContained(true);
 
+      addLog("Backend containment completed.");
+      addLog("Eligibility and Hall Ticket workflows have been blocked.");
+    } catch (error) {
+      addLog(`Containment failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-# ==========================================
-# INTELLIGENT CONTAINMENT
-# ==========================================
+  // Recover using the actual database records
+  const recoverService = async () => {
+    if (!contained) return;
 
-@app.route("/api/containment", methods=["POST"])
-def containment():
+    setLoading(true);
 
-    data = request.get_json(silent=True) or {}
+    try {
+      const result = await apiRequest("/api/recovery", {
+        method: "POST",
+        body: JSON.stringify({})
+      });
 
-    affected_services = data.get("affected_services")
+      await refreshServices();
 
-    allowed_services = [
-        "login",
-        "attendance",
-        "eligibility",
-        "hall_ticket"
-    ]
+      if (result.success) {
+        setRecovered(true);
 
-    if not isinstance(affected_services, list):
+        addLog("Backend recovery completed successfully.");
+        addLog("Student attendance records from the database were submitted for recovery.");
+      } else {
+        setRecovered(false);
+        addLog("Recovery was not successful. Check backend results.");
+      }
+    } catch (error) {
+      setRecovered(false);
+      addLog(`Recovery failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-        return jsonify({
-            "success": False,
-            "error": "affected_services must be a list"
-        }), 400
+  // Validate recovery using database records
+  const validateRecovery = async () => {
+    if (!recovered) return;
 
-    if any(
-        not isinstance(service, str)
-        or service not in allowed_services
-        for service in affected_services
-    ):
+    setLoading(true);
+    setValidationReport(null);
 
-        return jsonify({
-            "success": False,
-            "error": "Invalid service name"
-        }), 400
+    try {
+      const recordsData = await apiRequest("/api/attendance/records");
 
-    result = run_containment(affected_services)
+      const records = Array.isArray(recordsData)
+        ? recordsData
+        : recordsData.records || [];
 
-    return jsonify(result)
+      const result = await apiRequest("/api/attendance/validate", {
+        method: "POST",
+        body: JSON.stringify({ records })
+      });
 
+      await refreshServices();
 
-# ==========================================
-# AUTOMATED RECOVERY
-# ==========================================
+      const isValid = result.validation?.valid === true;
+      const errors = result.validation?.errors || [];
 
-@app.route("/api/recovery", methods=["POST"])
-def recovery():
+      setValidationReport({
+        valid: isValid,
+        errors,
+        checkedAt: new Date().toLocaleTimeString()
+      });
 
-    data = request.get_json(silent=True) or {}
+      if (isValid) {
+        setIncident(false);
+        setDetected(false);
+        setContained(false);
+        setRecovered(true);
 
-    fresh_records = data.get("records")
+        addLog("VALIDATION PASSED: Attendance records passed backend validation.");
+        addLog("Attendance Service is healthy and eligibility predictions are available again.");
+      } else {
+        addLog("VALIDATION FAILED: Attendance records did not pass validation.");
+      }
+    } catch (error) {
+      setValidationReport({
+        valid: false,
+        errors: [error.message],
+        checkedAt: new Date().toLocaleTimeString()
+      });
 
-    if not isinstance(fresh_records, list):
+      addLog(`Validation failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-        return jsonify({
-            "success": False,
-            "error": "records must be a list"
-        }), 400
+  // Predict eligibility for the logged-in student
+  const predictEligibility = async () => {
+    if (!currentStudent) return;
 
-    result = run_recovery(fresh_records)
+    setEligibilityLoading(true);
+    setEligibilityResult(null);
+    setEligibilityError("");
 
-    status_code = 200 if result["success"] else 400
+    try {
+      const result = await apiRequest("/api/eligibility/predict", {
+        method: "POST",
+        body: JSON.stringify({
+          student_id: currentStudent.student_id
+        })
+      });
 
-    return jsonify(result), status_code
+      setEligibilityResult(result.result);
 
+      addLog(
+        `${currentStudent.full_name}: ${result.result.eligibility} (${result.result.attendance}% attendance).`
+      );
+    } catch (error) {
+      setEligibilityError(error.message);
+    } finally {
+      setEligibilityLoading(false);
+    }
+  };
 
-# ==========================================
-# START APPLICATION
-# ==========================================
+  // Reset demo
+  const resetDemo = async () => {
+    setLoading(true);
 
-if __name__ == "__main__":
+    try {
+      for (const service of initialServices) {
+        await apiRequest(
+          `/api/services/${encodeURIComponent(service.backendName)}/simulate`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              status: "HEALTHY",
+              response_time_ms: 120
+            })
+          }
+        );
+      }
 
-    print("Starting SentryFlow Backend...")
+      await refreshServices();
 
-    scheduler = BackgroundScheduler()
+      setIncident(false);
+      setDetected(false);
+      setContained(false);
+      setRecovered(false);
+      setValidationReport(null);
+      setEligibilityResult(null);
+      setEligibilityError("");
 
-    scheduler.add_job(
-        automatic_monitoring,
-        trigger="interval",
-        seconds=10,
-        id="sentryflow_monitoring"
-    )
+      setLogs([
+        `${new Date().toLocaleTimeString()} — Demo reset through backend.`,
+        "Service statuses refreshed."
+      ]);
+    } catch (error) {
+      addLog(`Reset failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    scheduler.start()
+  const healthyCount = services.filter(
+    service => service.status === "HEALTHY"
+  ).length;
 
-    print("Automatic monitoring started: Every 10 seconds")
+  const activeCount = services.length - healthyCount;
 
-    try:
+  // Calculate attendance if percentage is not supplied by backend
+  const attendancePercentage =
+    currentStudent?.attendance_percentage ??
+    (
+      currentStudent?.total_classes > 0
+        ? Number(
+            (currentStudent.attended_classes /
+              currentStudent.total_classes * 100).toFixed(2)
+          )
+        : 0
+    );
 
-        app.run(
-            host="127.0.0.1",
-            port=5000,
-            debug=False
-        )
+  // Login screen
+  if (!currentStudent) {
+    return (
+      <div style={{
+        minHeight: "100vh",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "#f1f5f9",
+        padding: "20px"
+      }}>
+        <form
+          onSubmit={handleLogin}
+          style={{
+            width: "100%",
+            maxWidth: "420px",
+            background: "white",
+            padding: "35px",
+            borderRadius: "14px",
+            boxShadow: "0 8px 30px rgba(0,0,0,0.08)"
+          }}
+        >
+          <div style={{
+            textAlign: "center",
+            marginBottom: "25px"
+          }}>
+            <ShieldCheck size={48} color="#2563eb" />
+            <h1 style={{ margin: "12px 0 5px" }}>SentryFlow</h1>
+            <p style={{ color: "#64748b" }}>
+              Student Login Portal
+            </p>
+          </div>
 
-    finally:
+          <label htmlFor="studentId">
+            Student ID
+          </label>
 
-        scheduler.shutdown()
+          <input
+            id="studentId"
+            type="text"
+            value={studentIdInput}
+            onChange={(e) => setStudentIdInput(e.target.value)}
+            placeholder="Enter your student ID"
+            required
+            style={{
+              width: "100%",
+              boxSizing: "border-box",
+              padding: "12px",
+              margin: "8px 0 18px",
+              border: "1px solid #cbd5e1",
+              borderRadius: "7px"
+            }}
+          />
+
+          <label htmlFor="studentPassword">
+            Password
+          </label>
+
+          <input
+            id="studentPassword"
+            type="password"
+            value={passwordInput}
+            onChange={(e) => setPasswordInput(e.target.value)}
+            placeholder="Enter your password"
+            required
+            style={{
+              width: "100%",
+              boxSizing: "border-box",
+              padding: "12px",
+              margin: "8px 0 18px",
+              border: "1px solid #cbd5e1",
+              borderRadius: "7px"
+            }}
+          />
+
+          {loginError && (
+            <p style={{
+              color: "#dc2626",
+              marginBottom: "15px"
+            }}>
+              {loginError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={loginLoading}
+            style={{
+              width: "100%",
+              padding: "13px",
+              background: "#2563eb",
+              color: "white",
+              border: "none",
+              borderRadius: "7px",
+              cursor: "pointer",
+              fontWeight: "bold"
+            }}
+          >
+            {loginLoading ? "Logging in..." : "Login"}
+          </button>
+
+          <p style={{
+            textAlign: "center",
+            color: "#64748b",
+            fontSize: "13px",
+            marginTop: "20px"
+          }}>
+            Demo accounts: STU001 / STU002 / STU003
+            <br />
+            Password: demo123
+          </p>
+
+          <p style={{
+            textAlign: "center",
+            fontSize: "12px",
+            color: backendConnected ? "#15803d" : "#dc2626"
+          }}>
+            Backend: {backendConnected ? "Connected" : "Not connected"}
+          </p>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <ShieldCheck size={30} /> SentryFlow
+        </div>
+
+        <p className="side-label">MAIN MENU</p>
+
+        <button
+          type="button"
+          className={`nav ${activePage === "dashboard" ? "active" : ""}`}
+          onClick={() => setActivePage("dashboard")}
+          style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", color: "inherit", font: "inherit" }}
+        >
+          <Activity size={18} /> Dashboard
+        </button>
+
+        <button
+          type="button"
+          className={`nav ${activePage === "services" ? "active" : ""}`}
+          onClick={() => setActivePage("services")}
+          style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", color: "inherit", font: "inherit" }}
+        >
+          <Server size={18} /> Services
+        </button>
+
+        <button
+          type="button"
+          className={`nav ${activePage === "dependencies" ? "active" : ""}`}
+          onClick={() => setActivePage("dependencies")}
+          style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", color: "inherit", font: "inherit" }}
+        >
+          <Network size={18} /> Dependencies
+        </button>
+
+        <button
+          type="button"
+          className={`nav ${activePage === "incidents" ? "active" : ""}`}
+          onClick={() => setActivePage("incidents")}
+          style={{ width: "100%", border: 0, background: "transparent", textAlign: "left", cursor: "pointer", color: "inherit", font: "inherit" }}
+        >
+          <AlertTriangle size={18} /> Incidents
+        </button>
+
+        <div className="sidebar-bottom">
+          Digital Resilience Platform
+          <br />
+          Demo Environment
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <h1>
+              {activePage === "dashboard" && "Resilience Dashboard"}
+              {activePage === "services" && "Services"}
+              {activePage === "dependencies" && "Service Dependencies"}
+              {activePage === "incidents" && "Incident Management"}
+            </h1>
+            <p>
+              Monitor, detect and recover critical digital services.
+            </p>
+          </div>
+
+          <div style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "15px",
+            flexWrap: "wrap"
+          }}>
+            <div className="live">
+              <span />
+              SYSTEM MONITORING
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="reset-btn"
+            >
+              <LogOut size={15} />
+              Logout
+            </button>
+          </div>
+        </header>
+
+        {/* Logged-in student information */}
+        <section className="section">
+          <div className="section-heading">
+            <div>
+              <h2>
+                <User size={20} /> Student Profile
+              </h2>
+              <p>Currently monitored student attendance</p>
+            </div>
+          </div>
+
+          <div className="stats">
+            <div className="stat-card">
+              <User />
+              <div>
+                <h2>{currentStudent.full_name}</h2>
+                <p>{currentStudent.student_id}</p>
+              </div>
+            </div>
+
+            <div className="stat-card">
+              <Server />
+              <div>
+                <h2>{currentStudent.department}</h2>
+                <p>Department</p>
+              </div>
+            </div>
+
+            <div className="stat-card">
+              <Activity />
+              <div>
+                <h2>{currentStudent.semester}</h2>
+                <p>Semester</p>
+              </div>
+            </div>
+
+            <div className="stat-card">
+              <CheckCircle />
+              <div>
+                <h2>{attendancePercentage}%</h2>
+                <p>Attendance</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="incident-box">
+            <h3>Attendance Details</h3>
+            <p>
+              <b>Student:</b> {currentStudent.full_name}
+            </p>
+            <p>
+              <b>Student ID:</b> {currentStudent.student_id}
+            </p>
+            <p>
+              <b>Classes attended:</b> {currentStudent.attended_classes}
+            </p>
+            <p>
+              <b>Total classes:</b> {currentStudent.total_classes}
+            </p>
+            <p>
+              <b>Attendance percentage:</b> {attendancePercentage}%
+            </p>
+          </div>
+        </section>
+
+        <section className="welcome" hidden={activePage !== "dashboard"}>
+          <div>
+            <h2>Welcome to SentryFlow</h2>
+            <p>
+              Real-time service health and recovery management
+            </p>
+          </div>
+          <ShieldCheck size={52} />
+        </section>
+
+        <section className="stats" hidden={activePage !== "dashboard"}>
+          <div className="stat-card">
+            <Server />
+            <div>
+              <h2>{services.length.toString().padStart(2, "0")}</h2>
+              <p>Total Services</p>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <CheckCircle />
+            <div>
+              <h2>{healthyCount}</h2>
+              <p>Healthy Services</p>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <AlertTriangle />
+            <div>
+              <h2>{activeCount}</h2>
+              <p>Services Requiring Attention</p>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <Activity />
+            <div>
+              <h2>{incident ? "1" : "0"}</h2>
+              <p>Active Incidents</p>
+            </div>
+          </div>
+        </section>
+
+        {/* Student-specific eligibility */}
+        <section
+          className="section"
+          hidden={activePage !== "dashboard" && activePage !== "services"}
+        >
+          <div className="section-heading">
+            <div>
+              <h2>Student Eligibility Prediction</h2>
+              <p>
+                Prediction based on {currentStudent.full_name}'s database attendance.
+              </p>
+            </div>
+          </div>
+
+          <div className="incident-box">
+            <p>
+              <b>Student:</b> {currentStudent.full_name}
+            </p>
+            <p>
+              <b>Attendance:</b> {attendancePercentage}%
+            </p>
+
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={predictEligibility}
+              disabled={
+                eligibilityLoading ||
+                !backendConnected ||
+                services.find(s => s.id === "attendance")?.status !== "HEALTHY" ||
+                services.find(s => s.id === "eligibility")?.status !== "HEALTHY"
+              }
+            >
+              {eligibilityLoading ? "Predicting..." : "Predict My Eligibility"}
+            </button>
+
+            {eligibilityResult && (
+              <div style={{ marginTop: "15px" }}>
+                <p>
+                  <b>Student:</b> {currentStudent.full_name}
+                </p>
+                <p>
+                  <b>Attendance:</b> {eligibilityResult.attendance}%
+                </p>
+                <p>
+                  <b>Prediction:</b> {eligibilityResult.eligibility}
+                </p>
+              </div>
+            )}
+
+            {eligibilityError && (
+              <p style={{ color: "red", marginTop: "15px" }}>
+                {eligibilityError}
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* Service health */}
+        <section
+          className="section"
+          hidden={activePage !== "dashboard" && activePage !== "services"}
+        >
+          <div className="section-heading">
+            <div>
+              <h2>Service Health</h2>
+              <p>Current status of connected services</p>
+            </div>
+            <span className="count">4 SERVICES</span>
+          </div>
+
+          <div className="service-grid">
+            {services.map(service => (
+              <div className="service-card" key={service.id}>
+                <div className="service-icon">
+                  <Server />
+                </div>
+
+                <h3>{service.name}</h3>
+                <p>{service.detail}</p>
+
+                <span className={`status ${service.status.toLowerCase()}`}>
+                  ● {displayStatus(service.status).toUpperCase()}
+                </span>
+
+                {service.responseTime !== null && (
+                  <p>Response: {service.responseTime} ms</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Incident management */}
+        <section
+          className="section"
+          hidden={activePage !== "dashboard" && activePage !== "incidents"}
+        >
+          <div className="section-heading">
+            <div>
+              <h2>Incident Management</h2>
+              <p>Simulate and manage service failures</p>
+            </div>
+
+            <span className={incident ? "incident-tag" : "normal-tag"}>
+              {incident ? "INCIDENT ACTIVE" : "NO ACTIVE INCIDENT"}
+            </span>
+          </div>
+
+          <div className="actions">
+            <button
+              type="button"
+              className="danger-btn"
+              onClick={simulateFailure}
+              disabled={loading || !backendConnected}
+            >
+              <AlertTriangle size={17} />
+              Simulate Failure
+            </button>
+
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={detectFailure}
+              disabled={loading || !backendConnected}
+            >
+              <Activity size={17} />
+              Detect Failure
+            </button>
+
+            <button
+              type="button"
+              className="warning-btn"
+              onClick={containFailure}
+              disabled={!detected || loading}
+            >
+              <ShieldAlert size={17} />
+              Contain Impact
+            </button>
+
+            <button
+              type="button"
+              className="success-btn"
+              onClick={recoverService}
+              disabled={!contained || loading}
+            >
+              <RefreshCw size={17} />
+              Recover Service
+            </button>
+
+            <button
+              type="button"
+              className="validate-btn"
+              onClick={validateRecovery}
+              disabled={!recovered || loading}
+            >
+              <CheckCircle size={17} />
+              Validate Recovery
+            </button>
+          </div>
+
+          <div className="incident-box">
+            <h3>
+              <AlertTriangle size={19} />
+              Incident Analysis
+            </h3>
+
+            {!incident ? (
+              <p className="muted">
+                No incidents detected. All services are operating normally.
+              </p>
+            ) : (
+              <>
+                <p>
+                  <b>Detected issue:</b> Attendance Service failure.
+                </p>
+
+                <p>
+                  <b>Potential impact:</b> Eligibility Service and Hall Ticket
+                  Service depend on attendance data.
+                </p>
+
+                <p>
+                  <b>Containment:</b>{" "}
+                  {contained
+                    ? "Affected workflows blocked."
+                    : "Waiting for containment."}
+                </p>
+
+                <p>
+                  <b>Recovery:</b>{" "}
+                  {recovered
+                    ? "Backend recovery completed."
+                    : "Waiting for recovery."}
+                </p>
+              </>
+            )}
+          </div>
+
+          {validationReport && (
+            <div
+              className="incident-box"
+              style={{
+                marginTop: "16px",
+                borderLeft: `4px solid ${validationReport.valid ? "#16a34a" : "#dc2626"}`
+              }}
+            >
+              <h3>
+                <CheckCircle size={19} />
+                Recovery Validation Report
+              </h3>
+
+              <p>
+                <b>Attendance data:</b>{" "}
+                {validationReport.valid ? "Valid" : "Invalid"}
+              </p>
+
+              <p>
+                <b>Attendance Service:</b>{" "}
+                {validationReport.valid
+                  ? "Recovered and healthy"
+                  : "Requires attention"}
+              </p>
+
+              <p>
+                <b>Eligibility predictions:</b>{" "}
+                {validationReport.valid
+                  ? "Available again"
+                  : "Keep blocked until data is corrected"}
+              </p>
+
+              <p>
+                <b>Checked at:</b> {validationReport.checkedAt}
+              </p>
+
+              {validationReport.valid ? (
+                <p style={{ color: "#15803d", fontWeight: 600 }}>
+                  Recovery validation completed successfully.
+                </p>
+              ) : (
+                <div>
+                  <b>Validation errors:</b>
+                  <ul>
+                    {validationReport.errors.map((error, index) => (
+                      <li key={index}>{String(error)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Dependencies */}
+        <section
+          className="section"
+          hidden={activePage !== "dashboard" && activePage !== "dependencies"}
+        >
+          <div className="section-heading">
+            <div>
+              <h2>Service Dependencies</h2>
+              <p>How services depend on each other</p>
+            </div>
+          </div>
+
+          <div className="dependency">
+            <div className="dep-node">
+              Student Login
+            </div>
+
+            <div className="dep-arrow">↓</div>
+
+            <div className={`dep-node ${incident ? "dep-alert" : ""}`}>
+              Attendance Database {incident ? "⚠" : "✓"}
+            </div>
+
+            <div className="dep-arrow">↓</div>
+
+            <div className="dep-children">
+              <div className={`dep-node ${contained ? "dep-blocked" : ""}`}>
+                Eligibility Service
+              </div>
+
+              <div className={`dep-node ${contained ? "dep-blocked" : ""}`}>
+                Hall Ticket Service
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Activity logs */}
+        <section
+          className="section"
+          hidden={activePage !== "dashboard" && activePage !== "incidents"}
+        >
+          <div className="section-heading">
+            <div>
+              <h2>Recovery Activity Logs</h2>
+              <p>System events and validation history</p>
+            </div>
+
+            <button
+              type="button"
+              className="reset-btn"
+              onClick={resetDemo}
+              disabled={loading || !backendConnected}
+            >
+              <RotateCcw size={15} />
+              Reset Demo
+            </button>
+          </div>
+
+          <div className="logs">
+            {logs.map((log, index) => (
+              <div className="log" key={index}>
+                <Clock size={15} />
+                <span>{log}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <footer>
+          SentryFlow © 2026 · Digital Resilience & Recovery Platform
+          <br />
+          Backend: {backendConnected ? "Connected" : "Not connected"}
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;
